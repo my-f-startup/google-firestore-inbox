@@ -12,5 +12,4 @@ export type {
   InboxOptions,
   InboxRecord,
   Logger,
-  RecordInTransaction,
 } from "./types";

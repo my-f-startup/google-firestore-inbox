@@ -1,7 +1,7 @@
 {
   "name": "@my-f-startup/google-firestore-inbox",
-  "version": "0.1.0",
-  "description": "Inbox for Google Firestore: handles each delivered message once, with the record written in the transaction of its Firestore side effects and a declared class for each side effect outside Firestore.",
+  "version": "0.2.0",
+  "description": "Inbox for Google Firestore: records each handled message after its Firestore side effects, with a declared class for each side effect outside Firestore.",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "scripts": {

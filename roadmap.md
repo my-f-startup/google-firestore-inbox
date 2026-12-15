@@ -6,7 +6,7 @@ Legend: Done, Partial, Open, Not verified.
 
 | Item | Status | Evidence and note |
 |---|---|---|
-| Record in the transaction of the Firestore side effects, with `create` and the key `<handler>:<messageId>` | Done | `createFirestoreInbox().handle` with the `record` function passed to the Firestore effects (0.1.0). Covered by integration tests on the in-memory Firestore and end to end tests on the emulator, including two simultaneous deliveries |
+| Record after the Firestore side effects, with `create` and the key `<handler>:<messageId>` | Done | `createFirestoreInbox().handle` writes the record after the effects, which are safe to repeat (0.2.0). Covered by integration tests on the in-memory Firestore and end to end tests on the emulator, including two simultaneous deliveries |
 | Classes of side effects outside Firestore, `processing` and `done` states, lease | Done | `repeatable`, `keyed`, `checkable` and `unverifiable`, with `completedEffects` so that only the first pending effect is treated as interrupted (0.1.0) |
 | `expiresAt` for a Firestore TTL policy | Done | Set on a `done` record only, 14 days by default (0.1.0). The policy itself belongs to infrastructure code |
 | Lint and format check in CI | Done | `build_and_test` runs `lint` and `format:check` before the tests (0.1.0) |

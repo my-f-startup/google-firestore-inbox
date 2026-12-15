@@ -1,11 +1,15 @@
 import assert from "node:assert";
 import { beforeEach, describe, it } from "node:test";
 import type { Firestore } from "@google-cloud/firestore";
-import { getFirestoreEventStore } from "@emmett-community/emmett-google-firestore";
+import {
+  ExpectedVersionConflictError,
+  getFirestoreEventStore,
+  STREAM_DOES_NOT_EXIST,
+} from "@emmett-community/emmett-google-firestore";
 import { InMemoryFirestore } from "@emmett-community/emmett-google-firestore/testing";
 import { createFirestoreInbox } from "../src/inbox";
 import { InboxBusyError, LeaseLostError, UnverifiableEffectError } from "../src/support";
-import type { ExternalEffect, InboxOptions, InboxRecord, Logger, RecordInTransaction } from "../src/types";
+import type { ExternalEffect, InboxOptions, InboxRecord, Logger } from "../src/types";
 
 const COLLECTION = "users-inbox";
 const LEASE_MS = 1000;
@@ -14,20 +18,16 @@ const HANDLER = "userDataRemoval";
 void describe("google-firestore-inbox with the in-memory Firestore", () => {
   let firestore: InMemoryFirestore;
   let clock: number;
-  let warnings: string[];
 
   beforeEach(() => {
     firestore = new InMemoryFirestore();
     clock = 1_000_000;
-    warnings = [];
   });
 
   const logger: Logger = {
     debug: () => {},
     info: () => {},
-    warn: (_context, message) => {
-      warnings.push(message ?? "");
-    },
+    warn: () => {},
     error: () => {},
   };
 
@@ -51,11 +51,13 @@ void describe("google-firestore-inbox with the in-memory Firestore", () => {
 
   const removed = { type: "UserDataRemoved", data: { userId: "user-1" } };
 
+  // Safe to repeat, as a Firestore side effect has to be: a user already removed stays as it is
   const appendRemoved =
     (messageId = "m1") =>
-    async (record: RecordInTransaction) => {
+    async () => {
+      if ((await streamLength("user-1")) > 0) return;
       await eventStore().appendToStream("user-1", [{ ...removed, metadata: { causationId: messageId } }], {
-        beforeCommit: record,
+        expectedStreamVersion: STREAM_DOES_NOT_EXIST,
       });
     };
 
@@ -74,11 +76,21 @@ void describe("google-firestore-inbox with the in-memory Firestore", () => {
     }) satisfies ExternalEffect;
 
   void describe("Firestore side effects", () => {
-    // Feature: Handle a message once | Scenario: The record is stored with the Firestore side effects
-    void it("stores the event and a done record in the same transaction", async () => {
-      const result = await inbox().handle({ handler: HANDLER, messageId: "m1", firestore: appendRemoved() });
+    // Feature: Handle a message once | Scenario: The record is stored after the Firestore side effects
+    void it("runs the side effects and then writes a done record", async () => {
+      let recordDuringEffects: InboxRecord | undefined;
+
+      const result = await inbox().handle({
+        handler: HANDLER,
+        messageId: "m1",
+        firestore: async () => {
+          await appendRemoved()();
+          recordDuringEffects = await recordOf(`${HANDLER}:m1`);
+        },
+      });
 
       assert.deepStrictEqual(result, { outcome: "handled" });
+      assert.strictEqual(recordDuringEffects, undefined);
       assert.strictEqual(await streamLength("user-1"), 1);
       const record = await recordOf(`${HANDLER}:m1`);
       assert.strictEqual(record?.state, "done");
@@ -95,8 +107,8 @@ void describe("google-firestore-inbox with the in-memory Firestore", () => {
       assert.strictEqual(await streamLength("user-1"), 1);
     });
 
-    // Feature: Handle a message once | Scenario: Nothing is stored when the Firestore side effects fail
-    void it("stores no record when the transaction of the side effects fails", async () => {
+    // Feature: Handle a message once | Scenario: No record is stored when the Firestore side effects fail
+    void it("stores no record when the side effects fail", async () => {
       await assert.rejects(
         inbox().handle({
           handler: HANDLER,
@@ -113,15 +125,19 @@ void describe("google-firestore-inbox with the in-memory Firestore", () => {
     });
 
     // Feature: Handle a message once | Scenario: Two deliveries of the same message at the same time
-    void it("lets only one of two simultaneous deliveries store its side effects", async () => {
+    void it("lets only one of two simultaneous deliveries complete", async () => {
       const results = await Promise.allSettled([
         inbox().handle({ handler: HANDLER, messageId: "m1", firestore: appendRemoved() }),
         inbox().handle({ handler: HANDLER, messageId: "m1", firestore: appendRemoved() }),
       ]);
 
+      // The other one loses on the version of the stream or on the record, whichever it reaches first
       assert.strictEqual(results.filter((result) => result.status === "fulfilled").length, 1);
       const rejected = results.find((result) => result.status === "rejected");
-      assert.ok(rejected?.status === "rejected" && rejected.reason instanceof InboxBusyError);
+      assert.ok(
+        rejected?.status === "rejected" &&
+          (rejected.reason instanceof InboxBusyError || rejected.reason instanceof ExpectedVersionConflictError)
+      );
       assert.strictEqual(await streamLength("user-1"), 1);
     });
 
@@ -135,19 +151,26 @@ void describe("google-firestore-inbox with the in-memory Firestore", () => {
       assert.strictEqual((await recordOf("audit:m1"))?.state, "done");
     });
 
-    // Feature: Handle a message once | Scenario: Side effects that forget the record
-    void it("writes the record on its own and warns when the side effects did not write it", async () => {
-      const result = await inbox().handle({
-        handler: HANDLER,
-        messageId: "m1",
-        firestore: async () => {
-          await eventStore().appendToStream("user-1", [removed]);
-        },
-      });
+    // Feature: Handle a message once | Scenario: A handling that stops before the record runs again
+    void it("runs the side effects again, changing nothing, when the handling stopped before the record", async () => {
+      await assert.rejects(
+        inbox().handle({
+          handler: HANDLER,
+          messageId: "m1",
+          firestore: async () => {
+            await appendRemoved()();
+            throw new Error("The process stopped");
+          },
+        }),
+        /process stopped/
+      );
+      assert.strictEqual(await recordOf(`${HANDLER}:m1`), undefined);
 
-      assert.deepStrictEqual(result, { outcome: "handled" });
+      const retry = await inbox().handle({ handler: HANDLER, messageId: "m1", firestore: appendRemoved() });
+
+      assert.deepStrictEqual(retry, { outcome: "handled" });
+      assert.strictEqual(await streamLength("user-1"), 1);
       assert.strictEqual((await recordOf(`${HANDLER}:m1`))?.state, "done");
-      assert.strictEqual(warnings.length, 1);
     });
   });
 

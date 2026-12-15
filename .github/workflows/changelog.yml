@@ -16,7 +16,7 @@ env:
   GIT_CHGLOG_DOWNLOAD_URL: "https://github.com/git-chglog/git-chglog/releases/download/v0.15.4/git-chglog_0.15.4_linux_amd64.tar.gz"
   GITHUB_BOT_NAME: "github-actions[bot]"
   GITHUB_BOT_EMAIL: "41898282+github-actions[bot]@users.noreply.github.com"
-  GIT_MESSAGE: "docs(changelog): Updates CHANGELOG to version "
+  GIT_MESSAGE: "docs(changelog): [skip ci] Updates CHANGELOG to version "
 
 jobs:
   changelog:
