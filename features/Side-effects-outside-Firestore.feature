@@ -21,7 +21,7 @@ Feature: Side effects outside Firestore
     Given an interrupted repeatable effect, older than the lease
     When the message is delivered again
     Then the effect runs again
-    And the Firestore side effects are not stored again
+    And the Firestore side effects do not run again
 
   Scenario: A keyed effect runs again with the same key
     Given an interrupted keyed effect, older than the lease

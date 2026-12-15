@@ -2,11 +2,15 @@ import assert from "node:assert";
 import path from "node:path";
 import { after, before, beforeEach, describe, it } from "node:test";
 import { Firestore, Timestamp } from "@google-cloud/firestore";
-import { getFirestoreEventStore } from "@emmett-community/emmett-google-firestore";
+import {
+  ExpectedVersionConflictError,
+  getFirestoreEventStore,
+  STREAM_DOES_NOT_EXIST,
+} from "@emmett-community/emmett-google-firestore";
 import { GenericContainer, Wait } from "testcontainers";
 import { createFirestoreInbox } from "../src/inbox";
 import { InboxBusyError } from "../src/support";
-import type { ExternalEffect, InboxRecord, RecordInTransaction } from "../src/types";
+import type { ExternalEffect, InboxRecord } from "../src/types";
 
 const projectId = "demo-project";
 const COLLECTION = "users-inbox";
@@ -84,16 +88,18 @@ void describe("google-firestore-inbox with the Firestore emulator", () => {
 
   const eventStore = () => getFirestoreEventStore(firestore);
 
-  const appendRemoved = async (record: RecordInTransaction) => {
+  // Safe to repeat, as a Firestore side effect has to be: a user already removed stays as it is
+  const appendRemoved = async () => {
+    if ((await eventStore().readStream("user-1")).length > 0) return;
     await eventStore().appendToStream("user-1", [{ type: "UserDataRemoved", data: { userId: "user-1" } }], {
-      beforeCommit: record,
+      expectedStreamVersion: STREAM_DOES_NOT_EXIST,
     });
   };
 
   const recordOf = async (key: string) => (await firestore.collection(COLLECTION).doc(key).get()).data() as InboxRecord;
 
   // Feature: Handle a message once | Scenario: Two deliveries of the same message at the same time
-  void it("lets only one of two simultaneous deliveries store its side effects", async () => {
+  void it("lets only one of two simultaneous deliveries complete", async () => {
     const results = await Promise.allSettled([
       inbox().handle({ handler: HANDLER, messageId: "m1", firestore: appendRemoved }),
       inbox().handle({ handler: HANDLER, messageId: "m1", firestore: appendRemoved }),
@@ -101,7 +107,10 @@ void describe("google-firestore-inbox with the Firestore emulator", () => {
 
     assert.strictEqual(results.filter((result) => result.status === "fulfilled").length, 1);
     const rejected = results.find((result) => result.status === "rejected");
-    assert.ok(rejected?.status === "rejected" && rejected.reason instanceof InboxBusyError);
+    assert.ok(
+      rejected?.status === "rejected" &&
+        (rejected.reason instanceof InboxBusyError || rejected.reason instanceof ExpectedVersionConflictError)
+    );
     assert.strictEqual((await eventStore().readStream("user-1")).length, 1);
   });
 

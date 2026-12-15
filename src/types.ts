@@ -1,4 +1,4 @@
-import type { Firestore, Timestamp, Transaction } from "@google-cloud/firestore";
+import type { Firestore, Timestamp } from "@google-cloud/firestore";
 
 export interface Logger {
   debug(context: Record<string, unknown>, message?: string): void;
@@ -32,17 +32,14 @@ export type ExternalEffect = {
   happened?: (context: EffectContext) => Promise<boolean>;
 };
 
-/** Writes the inbox record on a transaction. It can be passed as the `beforeCommit` hook of an append. */
-export type RecordInTransaction = (transaction: Transaction) => void;
-
 export type HandleOptions = {
   handler: string;
   messageId: string;
   /**
-   * The side effects in Firestore. They are written in one transaction that also calls `record`,
-   * for example as the `beforeCommit` option of an append.
+   * The side effects in Firestore. The record is written after them, so a handling that stops in
+   * between runs them again: they must be safe to repeat.
    */
-  firestore?: (record: RecordInTransaction) => Promise<void>;
+  firestore?: () => Promise<void>;
   /** The side effects outside Firestore, run in order after the Firestore ones. */
   external?: readonly ExternalEffect[];
 };

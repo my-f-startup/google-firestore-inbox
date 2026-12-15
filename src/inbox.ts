@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { DocumentReference, Transaction } from "@google-cloud/firestore";
+import type { DocumentReference } from "@google-cloud/firestore";
 import {
   InboxBusyError,
   LeaseLostError,
@@ -8,15 +8,7 @@ import {
   inboxKey,
   isAlreadyExists,
 } from "./support";
-import type {
-  ExternalEffect,
-  HandleOptions,
-  HandleResult,
-  Inbox,
-  InboxOptions,
-  InboxRecord,
-  RecordInTransaction,
-} from "./types";
+import type { ExternalEffect, HandleOptions, HandleResult, Inbox, InboxOptions, InboxRecord } from "./types";
 
 const DEFAULT_LEASE_MS = 60_000;
 const DEFAULT_EXPIRY_MS = 14 * 24 * 60 * 60 * 1000;
@@ -175,24 +167,16 @@ export const createFirestoreInbox = (options: InboxOptions): Inbox => {
     key: string,
     { handler, messageId, firestore: firestoreEffects, external = [] }: HandleOptions
   ): Promise<HandleResult> => {
-    const record = newRecord(handler, messageId, external);
-    let recorded = false;
-    const recordIn: RecordInTransaction = (transaction: Transaction) => {
-      recorded = true;
-      transaction.create(ref, record);
-    };
+    // The effects run first: a handling that stops before the record runs them again
+    if (firestoreEffects) await firestoreEffects();
 
+    const record = newRecord(handler, messageId, external);
     try {
-      if (firestoreEffects) await firestoreEffects(recordIn);
-      if (!recorded) {
-        if (firestoreEffects) {
-          logger?.warn({ key }, "The Firestore effects did not write the inbox record; it is written on its own");
-        }
-        await firestore.runTransaction((transaction) => {
-          recordIn(transaction);
-          return Promise.resolve();
-        });
-      }
+      // `create` fails when another delivery of the message wrote the record in the meantime
+      await firestore.runTransaction((transaction) => {
+        transaction.create(ref, record);
+        return Promise.resolve();
+      });
     } catch (error) {
       if (isAlreadyExists(error)) throw new InboxBusyError(key);
       throw error;
